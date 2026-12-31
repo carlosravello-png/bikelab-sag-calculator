@@ -1,7 +1,7 @@
 {
   "upload_type": "software",
-  "title": "BikeLab SAG Calculator: Air-Spring Pressure for MTB Suspension at Target Sag — Engine, Golden Vectors and Verifiers",
-  "version": "1.1.0",
+  "title": "BikeLab SAG Calculator: Air Pressure for MTB Forks and Rear Shocks — Engine, Manufacturer Tables, Test Vectors and Verifiers",
+  "version": "2.0.0",
   "creators": [
     {
       "name": "Ravello Joo, Carlos Eduardo",
@@ -9,14 +9,14 @@
       "affiliation": "BikeLab Studio"
     }
   ],
-  "description": "<p>Calculation engine of the BikeLab SAG Calculator (bikelabstudio.com, in Spanish, English and Portuguese; internal watermark SAG_MODEL_v5.0 dated 2026-02-26), copied byte for byte from the live page, with 13 golden vectors and two verifiers: an independent Python verifier written from the documented model, and a Node.js check that runs the real engine against the vectors and against the model on 5,304 inputs.</p><p>The engine computes the air pressure of MTB forks and rear shocks at a target sag: positive air chamber with a single polytropic exponent (γ = 1.30), constant force term per model, pressure solved by bisection, leverage from 26 catalogued frames, 6 generic linkage curves or a default by discipline, over a database of 132 suspensions from 16 brands. The rider is shown a fixed band of ±5 to ±15 % by segment.</p><p>The README lists where white paper v3.0 (February 2026) describes more than the engine does: per-model γ, an independent negative chamber, Monte Carlo validation and a confidence of 72–89 % by segment are not part of the published engine.</p>",
+  "description": "<p>Engine and data of the BikeLab SAG Calculator (bikelabstudio.com, in Spanish, English and Portuguese), copied byte for byte from the live site, with 3,158 starting pressures and 8,000 corrections as test vectors and two verifiers: an independent Python verifier written from the documented rules and a Node.js check that runs the real engine.</p><p>The starting pressure comes from the manufacturer's table for the model, year and rider weight, with its source: 315 tables, 286 for forks from 10 brands and 29 for rear shocks from 5 frame brands. The pressure is then corrected with the sag the rider measures. For rear shocks the first correction is new psi = current psi × √(measured sag ÷ target sag); from the second reading the engine learns how that suspension responds. No step exceeds 20 % and it never exceeds the maximum the manufacturer states.</p><p>Version 2.0.0: revised method. Engine, vectors and verifiers: PolyForm Noncommercial 1.0.0. Table values belong to each manufacturer and are cited with their source; the compilation is CC BY 4.0.</p>",
   "license": "polyform-noncommercial-1.0.0",
   "keywords": [
     "mountain bike",
     "suspension",
     "air spring",
     "sag",
-    "polytropic",
+    "air pressure",
     "fork",
     "rear shock",
     "verification",
@@ -24,13 +24,13 @@
   ],
   "related_identifiers": [
     {
-      "identifier": "10.5281/zenodo.20672790",
-      "relation": "isNewVersionOf",
-      "resource_type": "software",
+      "identifier": "10.5281/zenodo.25808689",
+      "relation": "isDocumentedBy",
+      "resource_type": "publication-technicalnote",
       "scheme": "doi"
     },
     {
-      "identifier": "10.5281/zenodo.20735088",
+      "identifier": "10.5281/zenodo.25808690",
       "relation": "references",
       "resource_type": "dataset",
       "scheme": "doi"
@@ -44,11 +44,6 @@
       "identifier": "https://www.bikelabstudio.com/articles/sag-calculator-es.html",
       "relation": "isSupplementTo",
       "resource_type": "software"
-    },
-    {
-      "identifier": "https://www.bikelabstudio.com/articles/white-paper-sag-model.html",
-      "relation": "isDocumentedBy",
-      "resource_type": "publication-technicalnote"
     }
   ],
   "language": "eng"

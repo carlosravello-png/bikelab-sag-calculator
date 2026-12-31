@@ -1,123 +1,102 @@
 # -*- coding: utf-8 -*-
-"""verify_sag.py — independent verifier of the BikeLab SAG Calculator.
+"""Independent verifier of the BikeLab SAG Calculator 2.0.0.
 
-Written from the model as documented in README.md (not translated from the JavaScript):
+Written from the rules described in README.md, not from the JavaScript, and using
+the standard library only. It reads the manufacturer tables from sag-data.js and must
+give the same results as golden_vectors.json.
 
-  Air spring, positive chamber only, polytropic with a single exponent:
-      A  = pi * (d/2)^2                           piston area (d in m)
-      V0 = max(V - tokens * Vtoken, Vtoken or 1)  chamber volume (cc -> m^3)
-      F(x, P) = P * 6894.76 * A * (V0 / (V0 - A*x))^1.30 - Ff     x in m, P in psi, Ff in N
-  Load on the spring at the sag point:
-      W = m * 9.81 * beta / LR      beta = 0.40 fork, 0.60 shock; LR = 1 for forks
-  Target sag (% of stroke): middle of the discipline range, shifted by riding style,
-      then clamped to the range +-2 points.
-  Pressure P = root of F(sag*stroke, P) = W, bracketed in 20..500 psi (bisection).
-  Band shown to the rider: P * (1 +- b), b = 0.15 / 0.10 / 0.07 / 0.05 by segment.
-
-Checks the 13 golden vectors produced by the live engine, plus physical sign guards.
-Standard library only.  Run:  python3 verify_sag.py
+Run:  python verify_sag.py
 """
-import json, math, os
+import json, math, os, sys
 
-GAMMA = 1.30
-G = 9.81
-PSI_TO_PA = 6894.76
-DISC = {  # sag range fork (sf) and shock (ss), % of stroke; progression window pm..px
-    "XC": {"sf": (15, 20), "ss": (25, 28), "pm": 1.6, "px": 1.8},
-    "Trail": {"sf": (20, 23), "ss": (28, 30), "pm": 1.8, "px": 2.1},
-    "Enduro": {"sf": (23, 26), "ss": (30, 33), "pm": 2.0, "px": 2.4},
-    "DH": {"sf": (25, 28), "ss": (33, 38), "pm": 2.2, "px": 2.7},
-}
-STYLE = {"Smooth": 0.92, "Neutral": 1.0, "Aggressive": 1.08}
-BAND = {"entry": 0.15, "mid": 0.10, "mid_high": 0.07, "high": 0.05}
-DEFAULT_LR = {"XC": 2.2, "Trail": 2.5, "Enduro": 2.7, "DH": 3.0}
+HERE = os.path.dirname(os.path.abspath(__file__))
+half_up = lambda x: math.floor(x + 0.5)
+G = json.load(open(os.path.join(HERE, "golden_vectors.json"), encoding="utf-8"))
+raw = open(os.path.join(HERE, "sag-data.js"), encoding="utf-8").read()
+raw = raw[raw.index("window.SAG_DATA=") + 16:].strip().rstrip(";")
+TABLES = {t["id"]: t for t in json.loads(raw)["tablas"]}
 
 
-def force(x_mm, p_psi, d_mm, v_cc, tc, tok, ff, gamma=GAMMA):
-    a = math.pi * (d_mm / 2000.0) ** 2
-    v0 = max(v_cc - tok * (tc or 0), (tc or 1)) * 1e-6
-    x = min(x_mm / 1000.0, v0 / a * 0.96)
-    vx = v0 - a * x
-    if vx <= 0:
-        return 0.0
-    return p_psi * PSI_TO_PA * (v0 / vx) ** gamma * a - ff
+def starting_pressure(table_id, kg, ebike):
+    """Manufacturer table, linear between its points and flat at both ends. None: no number is given."""
+    if not table_id:                                   # shocks without a table: psi = pounds
+        psi = half_up(kg * 2.2046226)
+        return psi if 40 <= psi <= 275 else None
+    t = TABLES[table_id]
+    if kg < t["filas"][0][0] or kg > t["filas"][-1][1]:
+        return None
+    pts = t["anclas"]
+    if kg <= pts[0][0]:
+        psi = pts[0][1]
+    elif kg >= pts[-1][0]:
+        psi = pts[-1][1]
+    else:
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            if x0 <= kg <= x1:
+                psi = y0 + (y1 - y0) * (kg - x0) / (x1 - x0)
+                break
+    if ebike and t.get("ebike"):
+        psi += t["ebike"]
+    psi = half_up(psi)
+    return min(psi, t["limite"]) if t.get("limite") else psi
 
 
-def solve_pressure(w, x_mm, d, v, tc, tok, ff):
-    lo, hi = 20.0, 500.0
-    for _ in range(200):
-        mid = (lo + hi) / 2
-        if force(x_mm, mid, d, v, tc, tok, ff) < w:
-            lo = mid
-        else:
-            hi = mid
-        if hi - lo < 1e-6:
-            break
-    return (lo + hi) / 2
+KIND = [dict(k=0.60, top=120, low=20, most=300, target=(15, 20)),    # fork
+        dict(k=0.50, top=275, low=40, most=350, target=(25, 30))]    # rear shock
 
 
-def interp(curve, p):
-    s = sorted(curve)
-    if p <= s[0][0]:
-        return s[0][1]
-    if p >= s[-1][0]:
-        return s[-1][1]
-    for (x0, y0), (x1, y1) in zip(s, s[1:]):
-        if x0 <= p <= x1:
-            return y0 + (p - x0) / (x1 - x0) * (y1 - y0)
+def correct(kind, travel, history):
+    """(ok, done, repeat, psi) after the last measurement. history: [(psi, sag %), ...], oldest first."""
+    c = KIND[kind]; h = history[-4:]; (p, s) = h[-1]
+    lo, hi = c["target"]; mid = math.sqrt(lo * hi); tol = max(1.5, 100 / travel)
+    lo, hi = min(lo, mid - tol), max(hi, mid + tol)
+    if p > c["most"] or p < c["low"] / 2:
+        return 0, 0, 0, 0                              # outside what exists: wrong unit or typing error
+    if lo <= s <= hi:
+        return 1, 1, 0, p
+    k = c["k"]
+    if len(h) > 1:
+        q, z = h[-2]
+        signs = [math.copysign(1, b[0] - a[0]) for a, b in zip(h, h[1:]) if b[0] != a[0]]
+        turns = sum(a != b for a, b in zip(signs, signs[1:]))
+        near = lambda x: lo - 3 < x < hi + 3
+        if turns >= 2 and near(s) and near(z) and (s - mid) * (z - mid) < 0 and (p - q) * (s - z) < 0:
+            m = half_up(math.sqrt(p * q))              # up and down around the target: ruler error, keep the middle
+            if c["low"] <= m <= c["top"] and abs(m - p) <= 0.2 * p and (m - p) * (q - p) >= 0:
+                return 1, 1, 0, m
+        if abs(p - q) >= 1:
+            if (p - q) * (s - z) >= 0:
+                return 0, 0, 1, 0                      # more air and not less sag: measure again
+            seen = min(3.0, max(0.25, -math.log(p / q) / math.log(s / z)))
+            w = (s - z) ** 2 / ((s - z) ** 2 + 16)     # weight of what was learned, noise of 4 points
+            k = math.exp(w * math.log(seen) + (1 - w) * math.log(k))
+    new = half_up(p * min(1.2, max(0.8, (s / mid) ** k)))
+    if s > mid and new <= p:
+        new = math.floor(p) + 1
+    elif s < mid and new >= p:
+        new = math.ceil(p) - 1
+    if new > p and new > c["top"]:
+        if p >= c["top"]:
+            return 0, 0, 0, 0
+        new = c["top"]
+    if new < p and new < c["low"]:
+        if p <= c["low"]:
+            return 0, 0, 0, 0
+        new = c["low"]
+    return 1, 0, 0, new
 
 
-def target_sag(disc, kind, style):
-    lo, hi = DISC[disc]["sf" if kind == "fork" else "ss"]
-    s = (lo + hi) / 2 + (STYLE[style] - 1) * 3
-    return min(max(s, lo - 2), hi + 2)
-
-
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    gv = json.load(open(os.path.join(here, "golden_vectors.json"), encoding="utf-8"))
-    tol = gv["tolerance_psi"]
-    ok = n = 0
-
-    def check(cond, msg):
-        nonlocal ok, n
-        n += 1
-        ok += bool(cond)
-        print(("OK   " if cond else "FAIL ") + msg)
-
-    for v in gv["vectors"]:
-        i, m, e = v["input"], v["model"], v["expected"]
-        kind = m["type"]
-        sag = target_sag(i["disc"], kind, i["style"])
-        lr = 1.0
-        if kind == "shock":
-            lr = interp(m["leverage_curve"], sag) if m["leverage_curve"] else DEFAULT_LR[i["disc"]]
-        beta = 0.40 if kind == "fork" else 0.60
-        w = i["mass"] * G * beta / lr
-        x = sag * i["stroke"] / 100
-        p = solve_pressure(w, x, m["piston_d_mm"], m["volume_cc"], m["token_cc"], i["tokens"], m["Ff_N"])
-        b = BAND[m["segment"]]
-        check(abs(round(sag, 1) - e["sag_pct"]) < 1e-9, f"{i['key']:<22} target sag {sag:.1f}% (engine {e['sag_pct']}%)")
-        check(abs(round(lr, 3) - e["lr"]) < 1e-9, f"{i['key']:<22} leverage {lr:.3f} (engine {e['lr']})")
-        check(abs(p - e["psi"]) <= tol, f"{i['key']:<22} pressure {p:.2f} psi (engine {e['psi']})")
-        check(abs(p * (1 - b) - e["pMin"]) <= 0.15 and abs(p * (1 + b) - e["pMax"]) <= 0.15,
-              f"{i['key']:<22} band {p*(1-b):.1f}-{p*(1+b):.1f} psi (engine {e['pMin']}-{e['pMax']})")
-
-    # Sign guards on one fork (Pike-like data from the first vector)
-    m = gv["vectors"][0]["model"]
-    args = (m["piston_d_mm"], m["volume_cc"], m["token_cc"], 0, m["Ff_N"])
-    x = 0.215 * 140
-    ps = [solve_pressure(mass * G * 0.40, x, *args) for mass in range(50, 121, 5)]
-    check(all(b > a for a, b in zip(ps, ps[1:])), "sign guard: heavier rider -> higher pressure (50..120 kg)")
-    p20 = solve_pressure(80 * G * 0.40, 0.20 * 140, *args)
-    p25 = solve_pressure(80 * G * 0.40, 0.25 * 140, *args)
-    check(p25 < p20, "sign guard: more sag at the same load -> lower pressure")
-    check(force(x, 90, *args, gamma=1.30) > force(x, 90, *args, gamma=1.0),
-          "sign guard: polytropic (gamma 1.30) spring is stiffer than isothermal (gamma 1.00) at the same sag")
-
-    print(f"\n{ok}/{n} checks passed")
-    raise SystemExit(0 if ok == n else 1)
-
-
-if __name__ == "__main__":
-    main()
+checks = []
+bad = [v for v in G["initial"] if (starting_pressure(v[0], v[1], v[2]) if v[3] else starting_pressure(v[0], v[1], v[2]) or 0) != v[4]]
+checks.append((not bad, "starting pressure: %d of %d vectors" % (len(G["initial"]) - len(bad), len(G["initial"]))))
+bad = [v for v in G["correct"] if correct(v[0], v[1], v[2]) != tuple(v[3:7])]
+checks.append((not bad, "correction: %d of %d vectors" % (len(G["correct"]) - len(bad), len(G["correct"]))))
+forks = sum(t["tipo"] == "horquilla" for t in TABLES.values())
+checks.append(((forks, len(TABLES)) == (286, 315), "%d tables: %d forks, %d rear shocks" % (len(TABLES), forks, len(TABLES) - forks)))
+checks.append((all(t["fuente"].startswith("http") for t in TABLES.values()), "every table links to its source"))
+checks.append((all(a[0] < b[0] for t in TABLES.values() for a, b in zip(t["anclas"], t["anclas"][1:])), "weights increase inside every table"))
+checks.append((half_up(180 * math.sqrt(35 / 30)) == 194, "worked example: 180 psi, 35 % measured, 30 % target = 194 psi"))
+for good, text in checks:
+    print(("OK   " if good else "FAIL ") + text)
+print("%d/%d checks passed" % (sum(c[0] for c in checks), len(checks)))
+sys.exit(0 if all(c[0] for c in checks) else 1)
